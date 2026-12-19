@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-XPdJgFheNhHPUb6WrLC/K0eSuW5LVzpNTHDS9kcpnL4='; style-src 'unsafe-inline'; connect-src https://api.github.com; img-src data:; base-uri 'none'; form-action 'none'; object-src 'none'; worker-src 'none'"><link rel="icon" href="data:,"><title>科研进度台</title><style>:root{color-scheme:light;--bg:#fff;--sf:#f1f6fe;--ink:#0c2145;--mu:#53678c;--ln:#d9e4f5;--bd:#b9cbe8;--al:#d42a4c;--ac:#1a56db;--bn:#1247ac;--bt:#e8f0fe;--bh:#d3e2fd;--s2:#a5c5fc;--s3:#5a8ff2;--s4:#1a47b8;--ng:#8fa0bd;--hs:var(--ac);--hi:#1a4bb5;--ht:#a5c5fc;--hp:#dbe8fe;--hb:#f1f6fe;--f:Geist,"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;--m:"Cascadia Mono",Consolas,"Noto Sans SC","Microsoft YaHei",monospace}
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-KecrZuMUQAFQqHLU2ft6mu2Uyyb7QPgIUPxTxxuSkhc='; style-src 'unsafe-inline'; connect-src https://api.github.com; img-src data:; base-uri 'none'; form-action 'none'; object-src 'none'; worker-src 'none'"><link rel="icon" href="data:,"><title>科研进度台</title><style>:root{color-scheme:light;--bg:#fff;--sf:#f1f6fe;--ink:#0c2145;--mu:#53678c;--ln:#d9e4f5;--bd:#b9cbe8;--al:#d42a4c;--ac:#1a56db;--bn:#1247ac;--bt:#e8f0fe;--bh:#d3e2fd;--s2:#a5c5fc;--s3:#5a8ff2;--s4:#1a47b8;--ng:#8fa0bd;--hs:var(--ac);--hi:#1a4bb5;--ht:#a5c5fc;--hp:#dbe8fe;--hb:#f1f6fe;--f:Geist,"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;--m:"Cascadia Mono",Consolas,"Noto Sans SC","Microsoft YaHei",monospace}
 *{box-sizing:border-box;min-width:0}html{scroll-padding-top:24px}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 var(--f);overflow-x:clip;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
 .w{max-width:1360px;margin:auto;padding-inline:max(16px,3vw)}
@@ -204,7 +204,7 @@ dialog.tkd{width:min(720px,calc(100vw - 32px))}.tkd h2{margin:2px 0 2px;font-siz
 </section>
 
 <section id="v-log" hidden>
-<div class="w"><div class="gh"><h2>日志</h2></div><div class="lg"><div><div class="flt"><select id="fl" aria-label="按论文筛选" style="width:auto"></select><input id="fs" type="search" aria-label="搜索日志" placeholder="搜结论、文件名"></div><div id="logs"></div></div>
+<div class="w"><div class="gh"><h2>日志</h2></div><div class="lg"><div><div class="flt"><select id="fl" aria-label="按论文筛选" style="width:auto"></select><input id="fs" type="search" aria-label="搜索日志和已完成待办" placeholder="搜日志、已完成待办或文件名"></div><div id="doneHits" hidden></div><div id="logs"></div></div>
 <div class="rp"><h3>周报草稿</h3><div class="ac" style="margin-top:10px"><button class="bt" data-a="rep" data-id="7">近 7 天</button><button class="bt" data-a="rep" data-id="14">近 14 天</button><button class="bt" data-a="rep" data-id="31">近一个月</button></div>
 <textarea id="rep" aria-label="周报 Markdown"></textarea><div class="ac"><button class="bt p" data-a="copy">复制 Markdown</button><button class="bt" data-a="dl" data-id="md">下载 .md</button><button class="bt" data-a="dl" data-id="json">下载全部数据</button></div></div></div></div>
 </section>
@@ -2480,11 +2480,212 @@ function retractIntake(state,op){
 
 return {uid,seed,reduce,diff,intake};
 })();
-M["release/github-main.mjs"]=(()=>{
+M["release/segments.mjs"]=(()=>{
+const { singaporeDay, validDate }=M["engine/core.mjs"];
 const { Store }=M["store.mjs"];
 
+const SEGMENT_FORMAT = 'desk-segments-v1';
+const FILE_LIMIT = 900_000;
+const blockTarget = 250_000;
+const tables = ['log', 'todos'];
+const encoder = new TextEncoder();
+const size = text => encoder.encode(text).byteLength;
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const partPath = name => 'state/parts/' + name + '.json';
+const sha = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const safeKey = value => typeof value === 'string' && value && !['__proto__', 'prototype', 'constructor'].includes(value);
+const validName = name => typeof name === 'string' && /^(?:order|(?:cards|history|records-\d{4}-(?:0[1-9]|1[012]))-[1-9]\d*)$/.test(name);
+
+function check(value, status = 422) {
+  if (!value) throw Object.assign(new Error(status === 413 ? '主账分段超出单文件容量，请先检查本机待传记录。'
+    : '主账分段不完整或校验失败，已停止加载，请核对备份。'), { code: 'invalid', status });
+}
+
+async function digest(text) {
+  const bytes = await crypto.subtle.digest('SHA-256', encoder.encode(text));
+  return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function cutoff(day) {
+  return new Date(Date.parse(day) - 90 * 86400000).toISOString().slice(0, 7);
+}
+
+function archiveMonth(table, row, before) {
+  const date = table === 'log' ? row?.date : row?.done === true && row.day;
+  return validDate(date) && date.slice(0, 7) < before ? date.slice(0, 7) : '';
+}
+
+function validate(snapshot) {
+  check(snapshot?.v === 1 && record(snapshot.state) && Array.isArray(snapshot.history)
+    && Array.isArray(snapshot.pending) && !snapshot.pending.length
+    && Object.keys(snapshot).sort().join('/') === 'history/pending/state/v');
+  try { Store.restore(snapshot, state => state); } catch { check(false); }
+}
+
+// Paths are fixed by role and ordinal. Git preserves previous versions; one commit
+// pins the manifest and all changed files. No wall clock is consulted on read.
+async function encodeSegments(snapshot, day = singaporeDay()) {
+  validate(snapshot);
+  check(validDate(day));
+  const state = { ...snapshot.state };
+  const order = {};
+  const files = new Map();
+  const parts = [];
+  const months = new Map();
+  const before = cutoff(day);
+  function add(name, raw) {
+    const bytes = size(raw);
+    check(bytes <= FILE_LIMIT, 413);
+    const path = partPath(name);
+    check(validName(name) && !files.has(path));
+    files.set(path, raw);
+    parts.push({ name, bytes });
+  }
+  function blocks(prefix, rows, maxRows) {
+    let current = [], bytes = 2, ordinal = 0;
+    function seal() {
+      add(prefix + '-' + (++ordinal), '[' + current.join(',') + ']');
+      current = [];
+      bytes = 2;
+    }
+    for (const row of rows) {
+      const raw = JSON.stringify(row);
+      const length = size(raw);
+      if (current.length && (current.length === maxRows || bytes + length + 1 > blockTarget)) seal();
+      bytes += length + Number(current.length > 0);
+      current.push(raw);
+    }
+    if (current.length) seal();
+  }
+  for (const table of tables) {
+    if (!Object.hasOwn(state, table)) continue;
+    check(record(state[table]));
+    const rows = Object.entries(state[table]);
+    order[table] = rows.map(([id]) => id);
+    state[table] = Object.create(null);
+    for (const [id, row] of rows) {
+      check(safeKey(id) && record(row));
+      const month = archiveMonth(table, row, before);
+      if (!month) state[table][id] = row;
+      else {
+        if (!months.has(month)) months.set(month, []);
+        months.get(month).push([table, id, row]);
+      }
+    }
+  }
+  add('order', JSON.stringify(order));
+  if (Object.hasOwn(state, 'cards')) {
+    check(record(state.cards));
+    let i = 0;
+    for (const [id, data] of Object.entries(state.cards)) {
+      check(safeKey(id) && Array.isArray(data?.items));
+      add('cards-' + (++i), JSON.stringify({ id, data }));
+    }
+    state.cards = {};
+  }
+  for (const month of [...months.keys()].sort()) blocks('records-' + month, months.get(month), Infinity);
+  // Preserve complete Store entries, including conflicts, recovery evidence and undo metadata.
+  blocks('history', snapshot.history, 90);
+  await Promise.all(parts.map(async part => { part.sha256 = await digest(files.get(partPath(part.name))); }));
+  const full = JSON.stringify({ v: 1, state: snapshot.state, history: snapshot.history, pending: [] });
+  const raw = JSON.stringify({ format: SEGMENT_FORMAT, day, head: snapshot.history.length,
+    checksum: await digest(full), parts, state });
+  check(size(raw) <= FILE_LIMIT, 413);
+  return { raw, files };
+}
+
+function parse(text) {
+  try { return JSON.parse(text); } catch { check(false); }
+}
+
+// The caller binds read() to one immutable revision. No partial snapshot escapes.
+async function decodeSegments(raw, read) {
+  check(typeof raw === 'string' && size(raw) <= FILE_LIMIT);
+  const manifest = parse(raw);
+  check(record(manifest) && manifest.format === SEGMENT_FORMAT && validDate(manifest.day)
+    && Number.isSafeInteger(manifest.head) && manifest.head >= 0 && sha(manifest.checksum)
+    && Array.isArray(manifest.parts) && record(manifest.state)
+    && Object.keys(manifest).sort().join('/') === 'checksum/day/format/head/parts/state');
+  const { day, parts, state } = manifest;
+  const before = cutoff(day);
+  const counters = new Map();
+  check(parts[0]?.name === 'order');
+  for (const [i, part] of parts.entries()) {
+    check(record(part) && Object.keys(part).sort().join('/') === 'bytes/name/sha256'
+      && validName(part.name) && sha(part.sha256) && Number.isSafeInteger(part.bytes)
+      && part.bytes > 0 && part.bytes <= FILE_LIMIT);
+    if (!i) continue;
+    const prefix = part.name.slice(0, part.name.lastIndexOf('-'));
+    const ordinal = (counters.get(prefix) ?? 0) + 1;
+    check(part.name === prefix + '-' + ordinal);
+    counters.set(prefix, ordinal);
+  }
+  const values = [];
+  // Limit concurrent Contents requests. Do not start a second batch after a failed read.
+  for (let offset = 0; offset < parts.length; offset += 4) {
+    const batch = await Promise.all(parts.slice(offset, offset + 4).map(async part => {
+      const text = await read(partPath(part.name), part);
+      check(typeof text === 'string' && size(text) === part.bytes && await digest(text) === part.sha256);
+      return parse(text);
+    }));
+    values.push(...batch);
+  }
+  const order = values[0];
+  check(record(order) && Object.keys(order).every(table => tables.includes(table)));
+  const rows = new Map();
+  for (const table of tables) {
+    check(Object.hasOwn(order, table) === Object.hasOwn(state, table));
+    if (!Object.hasOwn(state, table)) continue;
+    check(record(state[table]) && Array.isArray(order[table]));
+    const active = new Map(Object.entries(state[table]));
+    for (const [key, row] of active) check(safeKey(key) && record(row) && !archiveMonth(table, row, before));
+    rows.set(table, active);
+  }
+  if (Object.hasOwn(state, 'cards')) check(record(state.cards) && !Object.keys(state.cards).length);
+  const history = [];
+  for (let i = 1; i < parts.length; i++) {
+    const { name } = parts[i];
+    const value = values[i];
+    if (name.startsWith('cards-')) {
+      check(record(state.cards) && safeKey(value?.id) && !Object.hasOwn(state.cards, value.id)
+        && Array.isArray(value.data?.items));
+      state.cards[value.id] = value.data;
+    } else if (name.startsWith('history-')) {
+      check(Array.isArray(value) && value.length && value.length <= 90);
+      for (const entry of value) {
+        check(entry?.head === history.length + 1);
+        history.push(entry);
+      }
+    } else {
+      check(Array.isArray(value) && value.length);
+      for (const row of value) {
+        check(Array.isArray(row) && row.length === 3);
+        const [table, id, data] = row;
+        check(rows.has(table) && safeKey(id) && !rows.get(table).has(id) && record(data)
+          && archiveMonth(table, data, before) === name.slice(8, 15));
+        rows.get(table).set(id, data);
+      }
+    }
+  }
+  for (const [table, entries] of rows) {
+    const keys = order[table];
+    check(entries.size === keys.length && new Set(keys).size === keys.length && keys.every(id => entries.has(id)));
+    state[table] = Object.fromEntries(keys.map(id => [id, entries.get(id)]));
+  }
+  const snapshot = { v: 1, state, history, pending: [] };
+  check(history.length === manifest.head && await digest(JSON.stringify(snapshot)) === manifest.checksum);
+  validate(snapshot);
+  return snapshot;
+}
+
+return {SEGMENT_FORMAT,FILE_LIMIT,encodeSegments,decodeSegments};
+})();
+M["release/github-main.mjs"]=(()=>{
+const { Store }=M["store.mjs"];
+const { SEGMENT_FORMAT, FILE_LIMIT, decodeSegments, encodeSegments }=M["release/segments.mjs"];
+
 const MAIN_SNAPSHOT_PATH = 'state/desktop-snapshot.json';
-const MAIN_SNAPSHOT_LIMIT = 900_000;
+const MAIN_SNAPSHOT_LIMIT = FILE_LIMIT;
 
 const api = 'https://api.github.com';
 const restVersion = '2026-03-10';
@@ -2566,15 +2767,17 @@ function toBase64(bytes) {
   return btoa(parts.join(''));
 }
 
-function fileText(file) {
-  if (file?.type !== 'file' || file.path !== MAIN_SNAPSHOT_PATH || file.encoding !== 'base64'
+function fileText(file, path = MAIN_SNAPSHOT_PATH) {
+  if (file?.type !== 'file' || file.path !== path || file.encoding !== 'base64'
       || !Number.isSafeInteger(file.size) || file.size < 1 || file.size > MAIN_SNAPSHOT_LIMIT
       || typeof file.content !== 'string') throw invalid('GitHub 主账文件类型或大小无效');
   try {
     const base64 = file.content.replace(/[\t\r\n ]/g, '');
     const binary = atob(base64);
     if (binary.length !== file.size || btoa(binary) !== base64) throw new Error();
-    return decoder.decode(Uint8Array.from(binary, character => character.charCodeAt(0)));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return decoder.decode(bytes);
   } catch {
     throw invalid('GitHub 主账文件编码无效');
   }
@@ -2584,11 +2787,11 @@ function isRateMessage(value) {
   return typeof value === 'string' && /rate limit|secondary limit|abuse detection/i.test(value);
 }
 
-function createGitHubMain({ owner, repo, id, token, fetcher = globalThis.fetch } = {}) {
+function createGitHubMain({ owner, repo, id, token, fetcher = globalThis.fetch, segmented = false } = {}) {
   const repositoryId = typeof id === 'string' && /^\d+$/.test(id) ? Number(id) : id;
   if (typeof owner !== 'string' || !ownerPattern.test(owner) || typeof repo !== 'string' || !repoPattern.test(repo)
       || !Number.isSafeInteger(repositoryId) || repositoryId < 1 || typeof token !== 'string'
-      || !tokenPattern.test(token) || typeof fetcher !== 'function') {
+      || !tokenPattern.test(token) || typeof fetcher !== 'function' || typeof segmented !== 'boolean') {
     throw invalid('需要明确的 GitHub 私有主账、仓库编号和细粒度令牌', 400);
   }
   const name = `${owner}/${repo}`.toLowerCase();
@@ -2596,6 +2799,7 @@ function createGitHubMain({ owner, repo, id, token, fetcher = globalThis.fetch }
   const repositoryPath = '/repos/' + name;
   let repositoryEtag;
   let cachedHead;
+  let cachedParts;
   let blockedUntil = 0;
 
   function rateLimit(retryAfter) {
@@ -2657,6 +2861,7 @@ function createGitHubMain({ owner, repo, id, token, fetcher = globalThis.fetch }
         || value.default_branch !== branch || value.archived || value.disabled) {
       repositoryEtag = undefined;
       cachedHead = undefined;
+      cachedParts = undefined;
       throw authorization(403, 'GitHub 主账身份、私有设置或默认分支不符');
     }
     repositoryEtag = etagOf(response);
@@ -2698,6 +2903,7 @@ function createGitHubMain({ owner, repo, id, token, fetcher = globalThis.fetch }
     if (!subdir) return;
     if (subdir.type !== 'tree' || !isOid(subdir.sha)) throw invalid('GitHub 主账目录格式无效');
     if (await treeEntry(subdir.sha, filename)) throw authorization(404);
+    if (await treeEntry(subdir.sha, 'parts')) throw invalid('主账清单缺失，仍有分段，请核对备份。');
   }
 
   function checkedSnapshot(raw) {
@@ -2716,7 +2922,7 @@ function createGitHubMain({ owner, repo, id, token, fetcher = globalThis.fetch }
     return snapshot;
   }
 
-  function encode(snapshot) {
+  function encode(snapshot, allowSegments = false) {
     let raw;
     try {
       raw = JSON.stringify(snapshot);
@@ -2725,8 +2931,59 @@ function createGitHubMain({ owner, repo, id, token, fetcher = globalThis.fetch }
     }
     if (!raw) throw invalid('GitHub 主账快照必须是 JSON');
     const bytes = encoder.encode(raw);
-    if (bytes.length > MAIN_SNAPSHOT_LIMIT) throw invalid('GitHub 主账快照超出大小上限', 413);
+    if (!allowSegments && bytes.length > MAIN_SNAPSHOT_LIMIT) throw invalid('GitHub 主账快照超出大小上限', 413);
     return { raw, bytes, snapshot: checkedSnapshot(raw) };
+  }
+
+  async function segmentedCandidate(candidate, previous = new Map()) {
+    const { raw, files } = await encodeSegments(candidate.snapshot);
+    const changes = [];
+    for (const [path, text] of files) {
+      if (text === previous.get(path)?.text) continue;
+      changes.push({ path, contents: toBase64(encoder.encode(text)) });
+    }
+    const removals = [...previous.keys()].filter(path => !files.has(path)).map(path => ({ path }));
+    return { raw, bytes: encoder.encode(raw), snapshot: candidate.snapshot, changes, removals };
+  }
+
+  async function readParts(oid, raw) {
+    const previous = cachedParts;
+    const blobs = new Map();
+    // Reuse only previously verified bytes. Across commits, first require the
+    // exact same blob at that path in the new immutable directory listing.
+    const index = new Map();
+    if (previous && previous.oid !== oid && [...previous.blobs.values()].some(item => isOid(item.sha))) {
+      const response = await request(repositoryPath + '/contents/state/parts?ref=' + oid);
+      if (response.status === 404) throw invalid('主账分段目录缺失，请核对备份。');
+      await requireOk(response);
+      const entries = await readJson(response, treeLimit);
+      if (!Array.isArray(entries)) throw network();
+      for (const entry of entries) {
+        if (entry?.type !== 'file' || !isOid(entry.sha)) continue;
+        if (index.has(entry.path)) throw network();
+        index.set(entry.path, entry);
+      }
+    }
+    const snapshot = await decodeSegments(raw, async (path, descriptor) => {
+      const saved = previous?.blobs.get(path);
+      const listed = index.get(path);
+      if (saved && (previous.oid === oid ||
+          (listed && listed.sha === saved.sha && listed.size === descriptor.bytes))) {
+        blobs.set(path, saved);
+        return saved.text;
+      }
+      const response = await request(repositoryPath + '/contents/' + path + '?ref=' + oid);
+      if (response.status === 404) throw invalid('主账分段缺失，请核对备份。');
+      await requireOk(response);
+      const value = await readJson(response, contentLimit);
+      const text = fileText(value, path);
+      if (listed && listed.sha !== value.sha) throw network();
+      blobs.set(path, { sha: value.sha, text });
+      return text;
+    });
+    if (JSON.stringify(snapshot).includes(token)) throw invalid('GitHub 主账快照包含授权令牌');
+    cachedParts = { oid, blobs };
+    return { raw, snapshot, blobs };
   }
 
   async function readSnapshot(oid, allowMissing = true) {
@@ -2737,6 +2994,9 @@ function createGitHubMain({ owner, repo, id, token, fetcher = globalThis.fetch }
     }
     await requireOk(response);
     const raw = fileText(await readJson(response, contentLimit));
+    let manifest;
+    try { manifest = JSON.parse(raw); } catch { throw invalid('GitHub 主账格式无效'); }
+    if (manifest?.format === SEGMENT_FORMAT) return readParts(oid, raw);
     return { raw, snapshot: checkedSnapshot(raw) };
   }
 
@@ -2747,13 +3007,17 @@ function createGitHubMain({ owner, repo, id, token, fetcher = globalThis.fetch }
 
   async function commitSnapshot(head, candidate, initialize) {
     await checkRepository(true);
+    const fileChanges = { additions: [
+      { path: MAIN_SNAPSHOT_PATH, contents: toBase64(candidate.bytes) }, ...(candidate.changes ?? []),
+    ] };
+    if (candidate.removals?.length) fileChanges.deletions = candidate.removals;
     const response = await request('/graphql', { body: {
       query: mutation,
       variables: { input: {
         branch: { id: head.refId },
         expectedHeadOid: head.oid,
         message: { headline: initialize ? 'Initialize desktop ledger' : 'Append desktop ledger operations' },
-        fileChanges: { additions: [{ path: MAIN_SNAPSHOT_PATH, contents: toBase64(candidate.bytes) }] },
+        fileChanges,
       } },
     } });
     if (response.status === 409) return current(409, await readHead());
@@ -2776,7 +3040,9 @@ function createGitHubMain({ owner, repo, id, token, fetcher = globalThis.fetch }
     if (!isOid(oid) || oid === head.oid) throw network();
     await checkRepository(true);
     const receipt = await readSnapshot(oid, false);
-    if (receipt.raw !== candidate.raw) throw invalid('GitHub 主账回读与本次提交不符');
+    if (receipt.raw !== candidate.raw || (candidate.changes && !sameJson(receipt.snapshot, candidate.snapshot))) {
+      throw invalid('GitHub 主账回读与本次提交不符');
+    }
     return { code: 200, tag: tagOf(oid), snapshot: receipt.snapshot };
   }
 
@@ -2797,13 +3063,13 @@ function createGitHubMain({ owner, repo, id, token, fetcher = globalThis.fetch }
     },
 
     async initialize(snapshot) {
-      const candidate = encode(snapshot);
+      const candidate = encode(snapshot, segmented);
       if (candidate.snapshot.history.length) throw invalid('GitHub 主账初始化只接受空台账');
       return write(async () => {
         const head = await readHead();
         const existing = await current(409, head);
         if (existing.snapshot !== null) return existing;
-        return commitSnapshot(head, candidate, true);
+        return commitSnapshot(head, segmented ? await segmentedCandidate(candidate) : candidate, true);
       });
     },
 
@@ -2811,19 +3077,25 @@ function createGitHubMain({ owner, repo, id, token, fetcher = globalThis.fetch }
       if (typeof base !== 'string' || !/^"[0-9a-f]{40}"$/.test(base) || !isOid(base.slice(1, -1))) {
         throw invalid('GitHub 主账写入需要有效的基准版本', 400);
       }
-      const candidate = encode(snapshot);
+      // A restarted client can have a full encrypted snapshot and a matching 304
+      // without having fetched the manifest in this process. Check its format below.
+      const candidate = encode(snapshot, segmented || Boolean(cachedParts) || tagOf(cachedHead?.oid) === base);
       return write(async () => {
         const head = await readHead();
-        const existing = await current(409, head);
+        const stored = await readSnapshot(head.oid);
+        const existing = { code: 409, tag: tagOf(head.oid), snapshot: stored.snapshot };
         if (base !== existing.tag) return existing;
         if (existing.snapshot === null) throw invalid('GitHub 主账需要先初始化');
+        if (!stored.blobs && candidate.bytes.length > MAIN_SNAPSHOT_LIMIT) {
+          throw invalid('GitHub 主账快照超出大小上限', 413);
+        }
         if (sameJson(candidate.snapshot, existing.snapshot)) return { ...existing, code: 200 };
         const past = existing.snapshot.history;
         if (candidate.snapshot.history.length <= past.length
             || !sameJson(candidate.snapshot.history.slice(0, past.length), past)) {
           throw invalid('GitHub 主账操作只能追加到原有台账');
         }
-        return commitSnapshot(head, candidate, false);
+        return commitSnapshot(head, stored.blobs ? await segmentedCandidate(candidate, stored.blobs) : candidate, false);
       });
     },
   };
@@ -3763,16 +4035,17 @@ const rv={tab:'reports',line:'*',un:false,n:40,a:'',z:''};let CA=null;const reps
 function repRow(r){const s=seen("r-"+r.id);return '<li class="rw rp2"><div><span class="tt">'+cd(r.line)+'<b>'+esc(r.title)+'</b><span class="mu sm">'+ms(r.date)+'</span></span><p>'+esc(r.res)+'</p></div><div class="ac">'+(r.file?btn("cp","复制文件名",r.file):"")+'<button class="bt" data-a="rvRead" data-id="'+esc(r.id)+'" aria-pressed="'+!!s+'">'+(s?"已读":"标为已读")+'</button></div></li>'}
 const step=x=>{const q=x.rep&&reps().find(k=>k.id===x.rep),path=x.path||q?.file;return '<li><div><p><b>'+esc(x.t)+'</b></p><p class="mu sm">'+esc(x.at)+'</p></div>'+(path?btn("cp","复制路径",path):"")+'</li>'},
  guide=p=>p.read?.length?`<div class="gd"><b>先读</b><ol>${p.read.map(step).join('')}</ol>${p.skip?`<p class="mu sm">${esc(p.skip)}</p>`:''}</div>`:'';
-function reviewV(){const n=CA?.length||0,z=S.meta.rollup?.total;$('#rvs').textContent='实际载入 '+n+' 张原始卡片。'+(z!=null&&n!==z?'原统计为 '+z+' 张，数量不一致，请核对。':'')+'报告原文仅在原电脑站点可用。';rvList()}
-function rvList(){showRange();const nf=t=>t.normalize('NFKC').toLowerCase(),q=nf($('#rvq').value.trim()),inL=l=>inSel(rv.line,l),inC=l=>inL(l),hit=o=>!q||nf(JSON.stringify(o)).includes(q),el=$('#rvl');
+function reviewV(){const n=CA?.length||0,z=S.meta.rollup?.total;$('#rvs').textContent='实际载入 '+n+' 张原始卡片，完成 '+(CA||[]).filter(c=>c.s).length+' 张，进行中 '+(CA||[]).filter(c=>!c.s).length+' 张。'+(z!=null&&n!==z?'原统计为 '+z+' 张，数量不一致，请核对。':'')+'报告原文仅在原电脑站点可用。';rvList()}
+// Search the original field values so literal paths and quotation marks stay intact.
+function rvList(){showRange();const nf=t=>t.normalize('NFKC').toLowerCase(),q=nf($('#rvq').value.trim()),inL=l=>inSel(rv.line,l),inC=l=>inL(l),hit=o=>!q||(o&&typeof o==='object'?Object.values(o).some(hit):nf(String(o??'')).includes(q)),el=$('#rvl');
   document.querySelectorAll('[data-a=rvTab]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.id===rv.tab));$('#rvu').hidden=rv.tab==='cards';$('#rvu').setAttribute('aria-pressed',rv.un);$('#rvf').value=rv.line;
   if(rv.tab==='reports'){const a=reps().filter(r=>inL(r.line)&&hit(r)&&(!rv.un||!seen('r-'+r.id)));const H=projs().map(p=>{const b=a.filter(r=>projOf(r.line)===p.id),m=new Set((p.read||[]).map(x=>x.rep)),ev=b.filter(r=>!m.has(r.id)).sort((x,y)=>rank(x.line)-rank(y.line)||x.pri-y.pri||y.date.localeCompare(x.date));return b.length||(p.read?.length&&!q&&inL(p.id))?`<section style="padding-bottom:26px"><h3 class="sech" style="margin-bottom:12px">${esc(famP(p.fam).length>1?p.fam+' › '+p.name:p.fam)}</h3>${guide(p)}${ev.length?`<details${q||rv.line!=='*'||!p.read?.length?' open':''}><summary>${p.read?.length?'追证据时再读':'相关报告'}（${ev.length}）</summary><ul>${ev.map(repRow).join('')}</ul></details>`:''}</section>`:''}).join('');el.innerHTML=H||'<p class="empty">没有符合条件的报告。</p>';if(a.length)el.insertAdjacentHTML('beforeend','<p class="mu sm" style="padding-top:12px">报告原文在本机站点，要在那台电脑上、站点开着时才能打开。</p>')}
   else if(!CA){el.textContent='还没有原始卡片。'}
-  else{const a=CA.filter(c=>inC(c.l)&&hit(c)&&(!rv.a||c.d>=rv.a)&&(!rv.z||c.d<=rv.z));el.innerHTML=`<p class="mu sm" style="padding-bottom:10px">${a.length} 张${rv.a&&rv.z?`，${ms(rv.a)} 至 ${ms(rv.z)} <button class="bt" style="min-height:32px" data-a="rvAll">看全部日期</button>`:''}，按标题关键词归类，可能有错分。</p>`+a.slice(0,rv.n).map(c=>`<div class="ca"><p>${cd(c.l)}<b>${esc(c.t)}</b> <span class="mu sm">${ms(c.d)}，${c.s?'完成':'进行中'}</span></p><p>${esc(c.g)}</p>${c.k||c.m||c.n?`<details><summary>数据、限制和文件</summary>${[['数据',c.k],['限制',c.m],['下一步',c.n]].filter(x=>x[1]).map(x=>`<p class="sm">${x[0]}：${esc(x[1])}</p>`).join('')}${(c.f||[]).map(x=>`<p class="sc">${esc(x)}</p>`).join('')}</details>`:''}</div>`).join('')+(a.length>rv.n?`<button class="bt" data-a="rvMore" style="margin-top:14px">再看 40 张</button>`:'')}}
+  else{const a=CA.filter(c=>inC(c.l)&&hit(c)&&(!rv.a||c.d>=rv.a)&&(!rv.z||c.d<=rv.z));el.innerHTML=`<p class="mu sm" style="padding-bottom:10px">${a.length} 张${rv.a&&rv.z?`，${ms(rv.a)} 至 ${ms(rv.z)} <button class="bt" style="min-height:32px" data-a="rvAll">看全部日期</button>`:''}，按标题关键词归类，可能有错分。</p>`+a.slice(0,rv.n).map(c=>`<div class="ca"><p>${cd(c.l)}<b>${esc(c.t)}</b> <span class="mu sm">${ms(c.d)}，${c.s?'完成':'进行中'}</span></p><p>${esc(c.g)}</p>${c.k||c.m||c.n||c.f?.length?`<details><summary>数据、限制和文件</summary>${[['数据',c.k],['限制',c.m],['下一步',c.n]].filter(x=>x[1]).map(x=>`<p class="sm">${x[0]}：${esc(x[1])}</p>`).join('')}${(c.f||[]).map(x=>`<p class="sc">${esc(x)}</p>`).join('')}</details>`:''}</div>`).join('')+(a.length>rv.n?`<button class="bt" data-a="rvMore" style="margin-top:14px">再看 40 张</button>`:'')}}
 
 /* 日志与周报 */
 const allLog=()=>[...V('log'),...(S.meta.history?.log||[])].filter(e=>!e.void&&isD(e.date)).sort((a,b)=>b.date.localeCompare(a.date));
-function logsV(){const l=$('#fl').value||'*',q=$('#fs').value.trim().toLowerCase(),m={};allLog().filter(e=>inSel(l,e.line)&&(!q||(e.text+e.source+e.delta+e.next).toLowerCase().includes(q))).forEach(e=>(m[e.date]??=[]).push(e));
+function logsV(){releaseDoneHits();const l=$('#fl').value||'*',q=$('#fs').value.trim().toLowerCase(),m={};allLog().filter(e=>inSel(l,e.line)&&(!q||(e.text+e.source+e.delta+e.next).toLowerCase().includes(q))).forEach(e=>(m[e.date]??=[]).push(e));
   $('#logs').innerHTML=Object.entries(m).map(([d,a])=>`<div class="dy"><b>${ms(d)}</b><ul>${a.map(e=>`<li>${cd(e.line)}${e.id?`<button data-a="editLog" data-id="${esc(e.id)}">${esc(e.text)}</button>`:esc(e.text)}${[e.delta,e.source,e.next&&'下一项：'+e.next].filter(Boolean).map(x=>`<div class="sm">${esc(x)}</div>`).join('')}${e.ai?`<details><summary>${+e.ai.n?`${esc(releaseLogSource(e))} 更新了 ${+e.ai.n} 处`:`${esc(releaseLogSource(e))} 看过，不用改`}</summary>${(e.ai.items||[]).map(x=>`<p class="sm">${esc(x)}</p>`).join('')}${e.ai.job?btn('reviewJob','查看或撤销整理',e.ai.job):''}</details>`:e.id&&ai?`<button class="more" data-a="aiLog" data-id="${esc(e.id)}">自动整理</button>`:''}</li>`).join('')}</ul></div>`).join('')||'<p class="empty">没有符合条件的记录。</p>'}
 function report(){const t=now(),f=sd(dn(t)-repN+1),c=s=>String(s||'').replace(/\|/g,'／').replace(/\s+/g,' '),by=(a,b)=>rank(a.line)-rank(b.line),r=allLog().filter(e=>e.date>=f&&e.date<=t).sort((a,b)=>by(a,b)||a.date.localeCompare(b.date)),d=V('decisions').filter(x=>!x.answer),al=tasks(),li=(a,g)=>a.sort(by).map(g).join('\n')||'- 无';
   $('#rep').value=`# 科研进展 ${f} 至 ${t}\n\n| 日期 | 论文与部分 | 新证据与版本 | 与旧结论的差异 | 下一项交付与依赖 |\n|---|---|---|---|---|\n${r.map((e,i)=>`| ${e.date} | ${crumb(e.line)} | ${c(e.text)}${e.source?`（${c(e.source)}）`:''} | ${c(e.delta)||'—'} | ${c(e.next)||(r[i-1]?.line===e.line?'同上':c(S.lines[e.line]?.next))||'—'} |`).join('\n')||'| — | — | 这段时间没有记录 | — | — |'}\n\n## 这段时间有结论\n\n${li(al.filter(x=>x.s===4&&(x.at||x.end)>=f&&(x.at||x.end)<=t),x=>`- ${crumb(x.line)}：${x.name}，${x.k==='wri'?'已定稿或已投稿':OUT[x.out]}。${c(x.concl||x.read||x.res)}`)}\n\n## 有结果，待确认\n\n${li(al.filter(x=>x.s===2&&!x.halt),x=>`- ${crumb(x.line)}：${x.name}${x.need?'，'+c(x.need):''}`)}\n\n## 未来一周要做\n\n${li(al.filter(b=>mvb(b)&&isD(b.start)&&dn(b.start)<=dn(t)+7&&dn(b.end)>=dn(t)),b=>`- ${crumb(b.line)}：${b.name}，${when(b)}，${lab(b)}`)}\n\n## 待决定\n\n${li(d,x=>`- ${crumb(x.line)}：${x.q}`)}\n`;
@@ -4141,6 +4414,10 @@ const releaseTokenPattern=/^github_pat_[A-Za-z0-9_]{30,250}$/
 const releaseIdleTime=30*60*1000
 const releaseInboxInterval=60*1000
 const releaseSafeErrors=new Set([
+ '主账清单缺失，仍有分段，请核对备份。',
+ '主账分段不完整或校验失败，已停止加载，请核对备份。',
+ '主账分段缺失，请核对备份。',
+ '主账分段目录缺失，请核对备份。',
  '仅能在科研进度台的正式 HTTPS 入口使用本机授权。',
  '此浏览器无法使用受保护的本机授权。',
  '本机授权副本无法读取。请清除后重新授权。',
@@ -4211,7 +4488,7 @@ function releaseRepositorySession(config,controller) {
  if(!releaseTargetIsPinned(config))throw new Error('release-config')
  const fetcher=(url,options)=>fetch(url,{...options,
   signal:AbortSignal.any([controller.signal,options.signal])})
- const main=createGitHubMain({owner:config.owner,...config.main,token:config.token,fetcher})
+ const main=createGitHubMain({owner:config.owner,...config.main,token:config.token,fetcher,segmented:true})
  const intake=createGitHubIntake({owner:config.owner,...config.inbox,token:config.token,fetcher})
  let intakeVerified=false
  async function verifyIntake() {
@@ -4232,6 +4509,19 @@ function releaseRepositorySession(config,controller) {
   },
   async put(value){await verifyIntake();return main.put(value)},
  },verifyIntake}
+}
+
+function releaseDoneHits() {
+ const el=$('#doneHits'),line=$('#fl').value||'*'
+ const normalize=value=>String(value??'').normalize('NFKC').toLowerCase()
+ const query=normalize($('#fs').value.trim())
+ const hits=query?Object.values(S.todos).filter(row=>row.done===true&&inSel(line,row.line)&&
+  [row.text,row.out?.res,row.out?.file].some(value=>normalize(value).includes(query))):[]
+ el.hidden=!hits.length
+ el.innerHTML=hits.length?'<div class="dy"><b>已完成待办 · '+hits.length+'</b><ul>'+
+  hits.sort((a,b)=>String(b.day||'').localeCompare(String(a.day||''))).map(row=>
+   '<li>'+cd(row.line)+esc(row.text)+[row.day,row.out?.res,row.out?.file].filter(Boolean)
+    .map(value=>'<div class="sm">'+esc(value)+'</div>').join('')+'</li>').join('')+'</ul></div>':''
 }
 
 function releaseLogSource(entry) {
@@ -4302,6 +4592,7 @@ importF=async function(files){
 
 function lock(reload=true) {
  ready=false
+ ro.disconnect()
  releaseStarting=true
  releaseConnection=null
  releaseAbort?.abort()
