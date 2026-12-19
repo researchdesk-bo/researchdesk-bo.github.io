@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Lt5XZvDBizJgoxWixVy6rLEUz+J7ySgQcnS1H3tsx7c='; style-src 'unsafe-inline'; connect-src https://api.github.com; img-src data:; base-uri 'none'; form-action 'none'; object-src 'none'; worker-src 'none'"><link rel="icon" href="data:,"><title>科研进度台</title><style>:root{color-scheme:light;--bg:#fff;--sf:#f1f6fe;--ink:#0c2145;--mu:#53678c;--ln:#d9e4f5;--bd:#b9cbe8;--al:#d42a4c;--ac:#1a56db;--bn:#1247ac;--bt:#e8f0fe;--bh:#d3e2fd;--s2:#a5c5fc;--s3:#5a8ff2;--s4:#1a47b8;--ng:#8fa0bd;--hs:var(--ac);--hi:#1a4bb5;--ht:#a5c5fc;--hp:#dbe8fe;--hb:#f1f6fe;--f:Geist,"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;--m:"Cascadia Mono",Consolas,"Noto Sans SC","Microsoft YaHei",monospace}
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-B6q1EXgvFOjW+pbY8uE6gWv+TaWu3k0ubGs0iP5AUYs='; style-src 'unsafe-inline'; connect-src https://api.github.com; img-src data:; base-uri 'none'; form-action 'none'; object-src 'none'; worker-src 'none'"><link rel="icon" href="data:,"><title>科研进度台</title><style>:root{color-scheme:light;--bg:#fff;--sf:#f1f6fe;--ink:#0c2145;--mu:#53678c;--ln:#d9e4f5;--bd:#b9cbe8;--al:#d42a4c;--ac:#1a56db;--bn:#1247ac;--bt:#e8f0fe;--bh:#d3e2fd;--s2:#a5c5fc;--s3:#5a8ff2;--s4:#1a47b8;--ng:#8fa0bd;--hs:var(--ac);--hi:#1a4bb5;--ht:#a5c5fc;--hp:#dbe8fe;--hb:#f1f6fe;--f:Geist,"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;--m:"Cascadia Mono",Consolas,"Noto Sans SC","Microsoft YaHei",monospace}
 *{box-sizing:border-box;min-width:0}html{scroll-padding-top:24px}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 var(--f);overflow-x:clip;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
 .w{max-width:1360px;margin:auto;padding-inline:max(16px,3vw)}
@@ -2128,7 +2128,8 @@ function settle(state, ledger, entry, op) {
   const log = state.log[entry.log];
   if (log) {
     const prior = { ...log };
-    const next = { ...log, ai: { at: day, sum: '办公室整理', n, items: outcome.say.map(item => item.t), ask, job: entry.job } };
+    const sum = op.source === 'office' ? '办公室整理' : '本机模拟整理';
+    const next = { ...log, ai: { at: day, sum, n, items: outcome.say.map(item => item.t), ask, job: entry.job } };
     changes.push({ table: 'log', key: entry.log, before: prior, after: next });
     state.log[entry.log] = next;
   }
@@ -3752,7 +3753,7 @@ function rvList(){showRange();const nf=t=>t.normalize('NFKC').toLowerCase(),q=nf
 /* 日志与周报 */
 const allLog=()=>[...V('log'),...(S.meta.history?.log||[])].filter(e=>!e.void&&isD(e.date)).sort((a,b)=>b.date.localeCompare(a.date));
 function logsV(){const l=$('#fl').value||'*',q=$('#fs').value.trim().toLowerCase(),m={};allLog().filter(e=>inSel(l,e.line)&&(!q||(e.text+e.source+e.delta+e.next).toLowerCase().includes(q))).forEach(e=>(m[e.date]??=[]).push(e));
-  $('#logs').innerHTML=Object.entries(m).map(([d,a])=>`<div class="dy"><b>${ms(d)}</b><ul>${a.map(e=>`<li>${cd(e.line)}${e.id?`<button data-a="editLog" data-id="${esc(e.id)}">${esc(e.text)}</button>`:esc(e.text)}${[e.delta,e.source,e.next&&'下一项：'+e.next].filter(Boolean).map(x=>`<div class="sm">${esc(x)}</div>`).join('')}${e.ai?`<details><summary>${+e.ai.n?`${esc(e.by||'模拟整理')} 更新了 ${+e.ai.n} 处`:`${esc(e.by||'模拟整理')} 看过，不用改`}</summary>${(e.ai.items||[]).map(x=>`<p class="sm">${esc(x)}</p>`).join('')}${e.ai.job?btn('reviewJob','查看或撤销整理',e.ai.job):''}</details>`:e.id&&ai?`<button class="more" data-a="aiLog" data-id="${esc(e.id)}">自动整理</button>`:''}</li>`).join('')}</ul></div>`).join('')||'<p class="empty">没有符合条件的记录。</p>'}
+  $('#logs').innerHTML=Object.entries(m).map(([d,a])=>`<div class="dy"><b>${ms(d)}</b><ul>${a.map(e=>`<li>${cd(e.line)}${e.id?`<button data-a="editLog" data-id="${esc(e.id)}">${esc(e.text)}</button>`:esc(e.text)}${[e.delta,e.source,e.next&&'下一项：'+e.next].filter(Boolean).map(x=>`<div class="sm">${esc(x)}</div>`).join('')}${e.ai?`<details><summary>${+e.ai.n?`${esc(releaseLogSource(e))} 更新了 ${+e.ai.n} 处`:`${esc(releaseLogSource(e))} 看过，不用改`}</summary>${(e.ai.items||[]).map(x=>`<p class="sm">${esc(x)}</p>`).join('')}${e.ai.job?btn('reviewJob','查看或撤销整理',e.ai.job):''}</details>`:e.id&&ai?`<button class="more" data-a="aiLog" data-id="${esc(e.id)}">自动整理</button>`:''}</li>`).join('')}</ul></div>`).join('')||'<p class="empty">没有符合条件的记录。</p>'}
 function report(){const t=now(),f=sd(dn(t)-repN+1),c=s=>String(s||'').replace(/\|/g,'／').replace(/\s+/g,' '),by=(a,b)=>rank(a.line)-rank(b.line),r=allLog().filter(e=>e.date>=f&&e.date<=t).sort((a,b)=>by(a,b)||a.date.localeCompare(b.date)),d=V('decisions').filter(x=>!x.answer),al=tasks(),li=(a,g)=>a.sort(by).map(g).join('\n')||'- 无';
   $('#rep').value=`# 科研进展 ${f} 至 ${t}\n\n| 日期 | 论文与部分 | 新证据与版本 | 与旧结论的差异 | 下一项交付与依赖 |\n|---|---|---|---|---|\n${r.map((e,i)=>`| ${e.date} | ${crumb(e.line)} | ${c(e.text)}${e.source?`（${c(e.source)}）`:''} | ${c(e.delta)||'—'} | ${c(e.next)||(r[i-1]?.line===e.line?'同上':c(S.lines[e.line]?.next))||'—'} |`).join('\n')||'| — | — | 这段时间没有记录 | — | — |'}\n\n## 这段时间有结论\n\n${li(al.filter(x=>x.s===4&&(x.at||x.end)>=f&&(x.at||x.end)<=t),x=>`- ${crumb(x.line)}：${x.name}，${x.k==='wri'?'已定稿或已投稿':OUT[x.out]}。${c(x.concl||x.read||x.res)}`)}\n\n## 有结果，待确认\n\n${li(al.filter(x=>x.s===2&&!x.halt),x=>`- ${crumb(x.line)}：${x.name}${x.need?'，'+c(x.need):''}`)}\n\n## 未来一周要做\n\n${li(al.filter(b=>mvb(b)&&isD(b.start)&&dn(b.start)<=dn(t)+7&&dn(b.end)>=dn(t)),b=>`- ${crumb(b.line)}：${b.name}，${when(b)}，${lab(b)}`)}\n\n## 待决定\n\n${li(d,x=>`- ${crumb(x.line)}：${x.q}`)}\n`;
   document.querySelectorAll('[data-a=rep]').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.id===repN))}
@@ -4199,6 +4200,12 @@ function releaseRepositorySession(config,controller) {
   },
   async put(value){await verifyIntake();return main.put(value)},
  },verifyIntake}
+}
+
+function releaseLogSource(entry) {
+ const receipt=S.organizer?.receipts?.[entry.ai?.job]
+ if(receipt?.state==='done'&&typeof receipt.worker==='string'&&receipt.worker.startsWith('office-'))return '办公室整理'
+ return entry.by||'整理'
 }
 
 function releaseActive(connection) {
