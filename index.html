@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-B6q1EXgvFOjW+pbY8uE6gWv+TaWu3k0ubGs0iP5AUYs='; style-src 'unsafe-inline'; connect-src https://api.github.com; img-src data:; base-uri 'none'; form-action 'none'; object-src 'none'; worker-src 'none'"><link rel="icon" href="data:,"><title>科研进度台</title><style>:root{color-scheme:light;--bg:#fff;--sf:#f1f6fe;--ink:#0c2145;--mu:#53678c;--ln:#d9e4f5;--bd:#b9cbe8;--al:#d42a4c;--ac:#1a56db;--bn:#1247ac;--bt:#e8f0fe;--bh:#d3e2fd;--s2:#a5c5fc;--s3:#5a8ff2;--s4:#1a47b8;--ng:#8fa0bd;--hs:var(--ac);--hi:#1a4bb5;--ht:#a5c5fc;--hp:#dbe8fe;--hb:#f1f6fe;--f:Geist,"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;--m:"Cascadia Mono",Consolas,"Noto Sans SC","Microsoft YaHei",monospace}
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-XPdJgFheNhHPUb6WrLC/K0eSuW5LVzpNTHDS9kcpnL4='; style-src 'unsafe-inline'; connect-src https://api.github.com; img-src data:; base-uri 'none'; form-action 'none'; object-src 'none'; worker-src 'none'"><link rel="icon" href="data:,"><title>科研进度台</title><style>:root{color-scheme:light;--bg:#fff;--sf:#f1f6fe;--ink:#0c2145;--mu:#53678c;--ln:#d9e4f5;--bd:#b9cbe8;--al:#d42a4c;--ac:#1a56db;--bn:#1247ac;--bt:#e8f0fe;--bh:#d3e2fd;--s2:#a5c5fc;--s3:#5a8ff2;--s4:#1a47b8;--ng:#8fa0bd;--hs:var(--ac);--hi:#1a4bb5;--ht:#a5c5fc;--hp:#dbe8fe;--hb:#f1f6fe;--f:Geist,"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;--m:"Cascadia Mono",Consolas,"Noto Sans SC","Microsoft YaHei",monospace}
 *{box-sizing:border-box;min-width:0}html{scroll-padding-top:24px}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 var(--f);overflow-x:clip;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
 .w{max-width:1360px;margin:auto;padding-inline:max(16px,3vw)}
@@ -138,7 +138,7 @@ dialog.tkd{width:min(720px,calc(100vw - 32px))}.tkd h2{margin:2px 0 2px;font-siz
   <form id="enter" autocomplete="off">
     <h2>打开进度台</h2>
     <div id="releaseSetup">
-      <p class="mu">首次在这台电脑使用时，请输入仅限正式主账和收件私库、具备 Contents 读写权限的细粒度令牌。</p>
+      <p class="mu">请输入只授权给正式主账和收件私库的 GitHub 细粒度令牌，Contents 权限选读写。</p>
       <label>GitHub 访问令牌
         <input id="releaseToken" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
       </label>
@@ -151,6 +151,7 @@ dialog.tkd{width:min(720px,calc(100vw - 32px))}.tkd h2{margin:2px 0 2px;font-siz
     <button class="bt p" type="submit">用口令解锁</button>
     <button class="bt" id="device" type="submit" formnovalidate hidden>用本机验证</button>
     <button class="bt" id="releaseInit" type="submit" hidden>初始化空白主账</button>
+    <button class="bt" id="releaseRenew" type="button" hidden>更换 GitHub 令牌</button>
     <button class="bt" id="releaseClear" type="button" hidden>清除本机授权</button>
     <noscript><p>请启用 JavaScript 后重新打开。</p></noscript>
   </form>
@@ -3393,7 +3394,25 @@ function createDeviceVault({ origin, location = globalThis.location, credentials
     if (!credentials?.create || !credentials?.get) throw Error(deviceError);
     const rpId = expected.hostname;
     const firstUse = !record.credential;
-    let first;
+    // The full repeatability probe belongs to device qualification. For enrollment
+    // request two distinct inputs together, never three separate assertions.
+    const inputs = firstUse ? { first: salt, second: random(32) } : { first: salt };
+    function readOutput(credential, optional = false) {
+      const values = credential.getClientExtensionResults?.()?.prf?.results;
+      if (optional && values === undefined) return null;
+      if (!(values?.first instanceof ArrayBuffer) || values.first.byteLength !== 32) throw Error();
+      const first = new Uint8Array(values.first);
+      if (firstUse && values.second !== undefined) {
+        const other = values.second instanceof ArrayBuffer ? new Uint8Array(values.second) : null;
+        const distinct = other?.length === 32 && first.some((byte, i) => byte !== other[i]);
+        other?.fill(0);
+        if (!distinct) {
+          first.fill(0);
+          throw Error();
+        }
+      }
+      return first;
+    }
     try {
       if (firstUse) {
         const created = await credentials.create({ publicKey: {
@@ -3403,49 +3422,27 @@ function createDeviceVault({ origin, location = globalThis.location, credentials
           challenge: random(32),
           authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required' },
           timeout: 60_000,
-          extensions: { prf: { eval: { first: salt } } },
+          extensions: { prf: { eval: inputs } },
         } });
         record.credential = Array.from(new Uint8Array(created?.rawId));
         if ((created?.authenticatorAttachment && created.authenticatorAttachment !== 'platform')
           || !isBytes(record.credential, 1, 1_024)) throw Error();
+        const output = readOutput(created, true);
+        if (output) return output;
       }
 
       const allowed = Uint8Array.from(record.credential);
-      async function assertWith(input) {
-        const result = await credentials.get({ publicKey: {
-          rpId, challenge: random(32),
-          allowCredentials: [{ type: 'public-key', id: allowed, transports: ['internal'] }],
-          userVerification: 'required', timeout: 60_000,
-          extensions: { prf: { eval: { first: input } } },
-        } });
-        const id = new Uint8Array(result?.rawId);
-        if (id.length !== allowed.length || !allowed.every((byte, index) => id[index] === byte)
-          || (result?.authenticatorAttachment && result.authenticatorAttachment !== 'platform')) throw Error();
-        const material = new Uint8Array(result.getClientExtensionResults()?.prf?.results?.first);
-        if (material.length !== 32) {
-          material.fill(0);
-          throw Error();
-        }
-        return material;
-      }
-
-      first = await assertWith(salt);
-      if (firstUse) {
-        let repeated;
-        let different;
-        try {
-          repeated = await assertWith(salt);
-          different = await assertWith(random(32));
-          if (!first.every((byte, index) => byte === repeated[index])
-            || first.every((byte, index) => byte === different[index])) throw Error();
-        } finally {
-          repeated?.fill(0);
-          different?.fill(0);
-        }
-      }
-      return first;
+      const result = await credentials.get({ publicKey: {
+        rpId, challenge: random(32),
+        allowCredentials: [{ type: 'public-key', id: allowed, transports: ['internal'] }],
+        userVerification: 'required', timeout: 60_000,
+        extensions: { prf: { eval: inputs } },
+      } });
+      const id = new Uint8Array(result?.rawId);
+      if (id.length !== allowed.length || !allowed.every((byte, index) => id[index] === byte)
+        || (result?.authenticatorAttachment && result.authenticatorAttachment !== 'platform')) throw Error();
+      return readOutput(result);
     } catch {
-      first?.fill(0);
       throw Error(deviceError);
     }
   }
@@ -3481,6 +3478,17 @@ function createDeviceVault({ origin, location = globalThis.location, credentials
       key, Uint8Array.from(ciphertext)));
   }
 
+  // Stage only ciphertext. Commit after repository checks and exclusive cache
+  // access, and never overwrite another tab's replacement or an erased profile.
+  function stageReplacement(raw, updated) {
+    const started = revision;
+    return () => {
+      if (started !== revision || raw !== read()) throw Error('本机授权已变更。请重新打开授权页。');
+      storage.setItem(deviceVaultKey, updated);
+      revision++;
+    };
+  }
+
   return {
     profile() {
       const record = readProfile(read());
@@ -3506,7 +3514,7 @@ function createDeviceVault({ origin, location = globalThis.location, credentials
         device.fill(0);
       }
     },
-    async unlock({ password } = {}) {
+    async unlock({ password, replacementToken } = {}) {
       const raw = read();
       const record = readProfile(raw);
       if (!record) throw Error('本机尚未保存授权。');
@@ -3517,8 +3525,20 @@ function createDeviceVault({ origin, location = globalThis.location, credentials
         material = await unseal(record, 'material', materialKey);
         device = await unseal(record, 'device', deviceKey);
         const config = checkedConfig(JSON.parse(decoder.decode(device)));
+        let saveReplacement;
+        if (replacementToken !== undefined) {
+          const next = checkedConfig({ ...config, token: replacementToken });
+          const bytes = encoder.encode(JSON.stringify(next));
+          try {
+            record.device = await seal(record, 'device', deviceKey, bytes);
+            saveReplacement = stageReplacement(raw, JSON.stringify(record));
+            config.token = next.token;
+          } finally {
+            bytes.fill(0);
+          }
+        }
         if (raw !== read()) throw Error();
-        return { id: record.id, material: Array.from(material), config };
+        return { id: record.id, material: Array.from(material), config, ...(saveReplacement && { saveReplacement }) };
       } catch {
         throw Error(unlockError);
       } finally {
@@ -4110,6 +4130,7 @@ const releaseSetup=$('#releaseSetup')
 const releaseToken=$('#releaseToken')
 const releasePassword=$('#phrase')
 const releaseDevice=$('#device')
+const releaseRenew=$('#releaseRenew')
 const releaseClear=$('#releaseClear')
 const releaseInit=$('#releaseInit')
 const releaseNetwork=$('#releaseNetwork')
@@ -4128,13 +4149,14 @@ const releaseSafeErrors=new Set([
  '请使用至少 12 个字符的独立口令。',
 ])
 let releaseVault,releaseProfile,releaseConnection,releaseAbort,releaseInboxTimer,releaseRunningInbox
-let releaseNeedsInit=false,releaseStarting=false,blocked=false
+let releaseNeedsInit=false,releaseStarting=false,releaseRenewing=false,blocked=false
 let releaseActivity=Date.now()
 
 function releaseErrorMessage(error) {
  if(releaseSafeErrors.has(error?.message))return error.message
+ if(error?.code==='release-cache-busy')return '这台电脑已有打开的工作台。请切回原标签页，或先关闭它再解锁。'
  if(error?.revoked||['github-http-401','github-http-403','github-http-404','repo-identity'].includes(error?.code))
-  return '私库授权失效、权限不足或仓库身份不符。请检查正式私库和本机授权。'
+  return '私库授权失效、权限不足或仓库身份不符。请核对两个私库。若令牌已到期，请选择“更换 GitHub 令牌”。'
  if(error?.code==='rate-limit'||error?.status===429||error?.code==='github-http-429')
   return 'GitHub 暂时限流。请稍后再打开工作台。'
  if(error?.code==='storage')return '暂时无法使用设备的加密缓存。请关闭其他使用同一授权的标签页并重试。'
@@ -4163,16 +4185,26 @@ function releaseNewConfig(token) {
 function releaseUpdateGate() {
  const enrolled=Boolean(releaseProfile)
  const fingerprint=releaseProfile?.method==='device'
- releaseSetup.hidden=enrolled
- releaseToken.disabled=enrolled
+ releaseSetup.hidden=enrolled&&!releaseRenewing
+ releaseToken.disabled=releaseSetup.hidden
  releasePassword.closest('label').hidden=fingerprint
  releasePassword.disabled=fingerprint
  releaseDevice.hidden=enrolled||!window.PublicKeyCredential||!navigator.credentials
- releaseClear.hidden=!enrolled
- releaseInit.hidden=!releaseNeedsInit
- releaseUnlock.textContent=enrolled?(fingerprint?'用本机验证解锁':'用口令解锁'):'用口令保存本机授权'
+ releaseClear.hidden=!enrolled||releaseRenewing
+ releaseRenew.hidden=!releaseProfile?.id
+ releaseRenew.textContent=releaseRenewing?'取消更换':'更换 GitHub 令牌'
+ releaseInit.hidden=!releaseNeedsInit||releaseRenewing
+ releaseUnlock.textContent=releaseRenewing?(fingerprint?'用本机验证并更换令牌':'用原口令验证并更换令牌'):
+  enrolled?(fingerprint?'用本机验证解锁':'用口令解锁'):'用口令保存本机授权'
+ if(releaseRenewing){
+  releaseNetwork.textContent=navigator.onLine?'沿用本机解锁方式和加密缓存。先联网核对两个私库，再验证一次。':'请联网后再更换令牌。'
+  return
+ }
  releaseNetwork.textContent=releaseNeedsInit?'已核对仓库。主账尚未创建，可明确选择初始化空白主账。':
-  navigator.onLine?'首次打开需联网核对两个正式私库。':'离线时可解锁已验证的加密副本。'
+  !navigator.onLine?'离线时可解锁已验证的加密副本。':
+  fingerprint?'解锁时验证一次。令牌到期后可直接更换，无需清除本机授权。':
+  enrolled?'使用本机口令解锁。令牌到期后可直接更换。':
+  '首次绑定本机可能需要两次系统验证。日常解锁只需一次。'
 }
 
 function releaseRepositorySession(config,controller) {
@@ -4321,6 +4353,8 @@ addEventListener('online',()=>{
 })
 addEventListener('offline',()=>{if(!ready&&releaseVault)releaseUpdateGate()})
 addEventListener('pagehide',()=>{
+ releaseToken.value=''
+ releasePassword.value=''
  if(ready||releaseStarting)lock(false)
 })
 addEventListener('pageshow',event=>{if(event.persisted)location.reload()})
@@ -4329,24 +4363,34 @@ releaseGate.onsubmit=async event=>{
  event.preventDefault()
  if(!releaseVault||releaseStarting||ready)return
  const method=event.submitter===releaseDevice?'device':'password'
- const initialize=event.submitter===releaseInit&&releaseNeedsInit
+ const replacing=releaseRenewing
+ const initialize=!replacing&&event.submitter===releaseInit&&releaseNeedsInit
  const password=releasePassword.value
  const entered=releaseToken.value.trim()
  releasePassword.value=''
  releaseToken.value=''
  releaseError.textContent=''
- if(!releaseProfile&&!releaseTokenPattern.test(entered)){
+ if((!releaseProfile||replacing)&&!releaseTokenPattern.test(entered)){
   releaseError.textContent='请输入本次正式私库的细粒度令牌。'
   return
  }
  releaseStarting=true
  const controller=new AbortController()
  releaseAbort=controller
- const controls=[releaseUnlock,releaseDevice,releaseInit,releaseClear]
+ const controls=[releaseUnlock,releaseDevice,releaseInit,releaseRenew,releaseClear]
  controls.forEach(control=>{control.disabled=true})
  let device,cache,client,opening
  try {
-  if(releaseProfile)device=await releaseVault.unlock({password})
+  // A second tab cannot open this cache. Avoid asking for a PIN in that case.
+  // browserVault still acquires the actual exclusive lock after authentication.
+  if(releaseProfile?.id&&navigator.locks?.query){
+   const locks=await navigator.locks.query().catch(()=>null)
+   controller.signal.throwIfAborted()
+   if(locks?.held?.some(item=>item.name==='research-desk-release:'+releaseProfile.id))
+    throw Object.assign(new Error('release-cache-busy'),{code:'release-cache-busy'})
+  }
+  if(replacing&&!navigator.onLine)throw new Error('release-offline-renew')
+  if(releaseProfile&&!replacing)device=await releaseVault.unlock({password})
   else if(!navigator.onLine)throw new Error('release-offline-first-use')
   controller.signal.throwIfAborted()
   const config=device?.config??releaseNewConfig(entered)
@@ -4357,6 +4401,11 @@ releaseGate.onsubmit=async event=>{
   if(online){
    ;[previous]=await Promise.all([opening.main.get(null),opening.verifyIntake()])
    controller.signal.throwIfAborted()
+  }
+  if(replacing){
+   if(!online||!previous.snapshot)throw new Error('release-no-main')
+   device=await releaseVault.unlock({password,replacementToken:entered})
+   if(device.id!==releaseProfile?.id||!releaseTargetIsPinned(device.config))throw new Error('release-config')
   }
   if(!device){
    device=await releaseVault.enroll({method,password,config})
@@ -4383,6 +4432,11 @@ releaseGate.onsubmit=async event=>{
   await client.start()
   if(client.status.error||client.status.revoked)throw Object.assign(new Error('sync-not-ready'),{revoked:client.status.revoked})
   controller.signal.throwIfAborted()
+  if(replacing){
+   if(!navigator.onLine||client.status.status==='offline')throw new Error('release-offline-renew')
+   device.saveReplacement()
+   releaseRenewing=false
+  }
   const tools=$('.tools span')
   if(tools)tools.textContent='正式私库 · 新加坡时间'
   releaseNeedsInit=false
@@ -4398,6 +4452,8 @@ releaseGate.onsubmit=async event=>{
  }catch(error){
   if(ready){lock();return}
   releaseError.textContent=error?.message==='release-no-cache'?'离线时需要已核验并保存的加密副本。':
+   error?.message==='release-offline-renew'?'请联网后再更换令牌。原本机授权未变。':
+   error?.message==='release-no-main'?'未读到原主账，未更换令牌。':
    error?.message==='release-offline-first-use'?'首次授权需要联网核对两个正式私库。':
    releaseErrorMessage(error)
  }finally{
@@ -4414,6 +4470,17 @@ releaseGate.onsubmit=async event=>{
   releaseStarting=false
   controls.forEach(control=>{control.disabled=false})
  }
+}
+
+releaseRenew.onclick=()=>{
+ if(ready||releaseStarting||!releaseProfile?.id)return
+ releaseRenewing=!releaseRenewing
+ releaseToken.value=''
+ releasePassword.value=''
+ releaseError.textContent=''
+ releaseUpdateGate()
+ if(releaseRenewing)releaseToken.focus()
+ else releaseUnlock.focus()
 }
 
 releaseClear.onclick=()=>{
@@ -4459,6 +4526,7 @@ try{
  releasePassword.disabled=true
  releaseUnlock.disabled=true
  releaseDevice.disabled=true
+ releaseRenew.disabled=true
  releaseInit.disabled=true
 }
 
